@@ -1,5 +1,7 @@
 #![windows_subsystem = "windows"]
 
+use std::rc::Rc;
+
 use gpui::{
     App, AppContext, Bounds, Focusable, IntoElement, ParentElement, QuitMode, Render, Styled,
     TaskExt, Window, WindowBounds, WindowOptions, div, px, size,
@@ -46,8 +48,9 @@ fn main() {
         }
     };
 
+    let data_folder = Rc::new(data_folder);
     application()
-        .with_assets(data_folder)
+        .with_assets(data_folder.as_ref().clone())
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(|cx: &mut App| {
             if let Err(error) = register_fonts(cx) {
@@ -77,8 +80,8 @@ fn main() {
                     }),
                     ..Default::default()
                 },
-                |window, cx| {
-                    let view = cx.new(StopwatchView::new);
+                move |window, cx| {
+                    let view = cx.new(|cx| StopwatchView::with_data(data_folder.clone(), cx));
                     view.focus_handle(cx).focus(window, cx);
                     view
                 },

@@ -2,11 +2,11 @@
 
 Aplikasi desktop stopwatch native berbasis Rust + [GPUI](https://github.com/zed-industries/gpui) (tanpa Electron/webview), Windows-first, didistribusikan sebagai satu file portable `.exe`.
 
-Fitur yang sudah ada: stopwatch centisecond (`HH:MM:SS.cc`), tombol Start/Pause/Reset, shortcut `Q/W/R`, titlebar kustom, dan Portable Data Folder.
+Fitur MVP yang sudah diimplementasikan: stopwatch centisecond (`HH:MM:SS.cc`), Split List, tombol Start/Pause/Reset/Split, shortcut `Q/W/R/E/T`, titlebar kustom, Portable Data Folder, Label, Custom Font global, Background kustom, warna per elemen, Layout Mode, Keycap, Shortcut Note, Hidden Mode, dan Settings Drawer empat tab.
 
-Fitur yang belum ada (tiket berikutnya): Split List, Background kustom, Label + Custom Font + warna per elemen, Hidden Mode (`T`), on-screen Keycap + Shortcut Note, dan Settings Drawer (`Layout`, `Warna`, `Background`, `Teks`).
+Implementasi sudah melewati `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, dan seluruh `cargo test`. Verifikasi runtime dan release tetap dilakukan hanya ketika diminta.
 
-> **Status:** T1 (walking skeleton) selesai. Tiket berikutnya ada di `.scratch/custom-stopwatch/issues/`; urutan keputusan ada di wayfinder map [#1](https://github.com/Qidil/custom-stopwatch/issues/1).
+> **Status:** seluruh scope MVP diimplementasikan langsung di repo utama. Belum ada commit, push, atau merge; urutan keputusan ada di wayfinder map [#1](https://github.com/Qidil/custom-stopwatch/issues/1).
 
 ## Dokumen
 
@@ -55,7 +55,7 @@ cargo build --release --target x86_64-pc-windows-msvc
 Output: `target\x86_64-pc-windows-msvc\release\custom-stopwatch.exe` — satu file tanpa console window + ikon.
 
 - `+crt-static` disarankan agar tidak bergantung pada VC++ Redistributable; **belum diuji di mesin ini** (Rust/MSVC belum terpasang saat spec ditulis). Tanpa flag itu, user wajib punya VC++ Redistributable.
-- Folder `data\` beserta `backgrounds\` dan `fonts\` dibuat otomatis di sebelah `.exe` bila belum ada. Folder exe harus writable; jika tidak, error ditampilkan tanpa crash. `data\settings.json` baru dibuat saat tiket persistence dikerjakan.
+- Folder `data\` beserta `backgrounds\` dan `fonts\` dibuat otomatis di sebelah `.exe` bila belum ada. Folder exe harus writable; jika tidak, error ditampilkan tanpa crash. `data\settings.json` ditulis otomatis saat pengaturan berubah.
 
 ## Catatan cross-platform (belum diuji)
 
