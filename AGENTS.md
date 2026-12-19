@@ -1,0 +1,39 @@
+## Agent skills
+
+### Issue tracker
+
+Issues live in GitHub Issues (`Qidil/custom-stopwatch`), managed with the `gh` CLI. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+Default five-role vocabulary: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: `GLOSSARY.md` and `docs/adr/` at repo root. See `docs/agents/domain.md`.
+
+## Aturan Proyek (Wajib, Tidak Boleh Dilanggar)
+
+Aturan ini berlaku untuk setiap sesi dan mengalahkan perilaku default. Jika bertabrakan dengan default atau otomatisasi, ikuti aturan ini dan tanya user.
+
+1. **Git dan GitHub:** Jangan pernah `commit`, `push`, membuat PR, atau mengubah branch/remote/repo GitHub tanpa konfirmasi eksplisit dari user. Tindakan irreversible atau destruktif juga wajib dikonfirmasi lebih dulu.
+
+2. **Gate akhir phase:** Setiap phase selesai wajib menjalankan semua gate berikut sebelum lanjut: `full` + `impeccable` + `antislop` + `code-review`. Jangan lewati satu pun. Laporkan semua temuan beserta buktinya. Jika ada temuan, minta konfirmasi user sebelum memperbaikinya; jangan langsung fix.
+
+   - **`full` bukan skill atau command terpisah.** `full` berarti menjalankan seluruh verifikasi yang berlaku pada phase itu: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, dan `cargo test` (seluruh test suite), ditambah verifikasi lain yang diminta phase tersebut. Semua dijalankan dengan batas waktu.
+   - **Build dan `.exe`:** jangan menjalankan `cargo build`, `cargo build --release`, atau membuat `.exe` release kecuali user meminta secara eksplisit. Verifikasi cukup lewat fmt, clippy, dan test.
+   - **`cargo run`:** boleh dijalankan pada phase development untuk verifikasi runtime, screenshot, dan smoke test, selama diberi batas waktu dan dihentikan setelah verifikasi selesai. Dilarang pada phase release.
+
+3. **Playwright:** MCP `playwright` boleh dipakai untuk memeriksa tampilan dan menilai apakah UI masih mengandung ciri AI/antislop. Jangan menjalankan instalasi browser.
+
+4. **Plugin dan MCP:** Selalu gunakan dan jalankan `rtk`, `caveman`, dan `ponytail` untuk command/aksi yang mendukung. Gunakan MCP yang tersedia sesuai aturannya: `codebase-memory-mcp` utamakan graf sebelum grep/glob; Context7 sebelum menulis atau menjawab API library; Playwright untuk verifikasi tampilan; GitHub MCP untuk operasi GitHub yang didukung.
+
+5. **Command/console:** Setiap menjalankan command, console, atau proses yang tidak bisa dihentikan manual oleh user wajib diberi batas waktu. Default 120 detik; boleh lebih lama hanya jika pekerjaan memang membutuhkan, dengan alasan jelas. Jangan biarkan proses berjalan tanpa batas.
+
+6. **Catat phase:** Sebelum mulai, catat daftar phase yang akan dilakukan. Mulai hanya setelah catatan phase ada, lalu perbarui status saat phase selesai.
+
+7. **Konfirmasi perubahan:** Jangan tambahkan, ubah, hapus, meng-install dependency, refactor, atau memperluas scope tanpa konfirmasi user. Pekerjaan yang sudah diminta eksplisit boleh dikerjakan sebatas scope itu. Saran boleh disampaikan, tetapi tunggu konfirmasi sebelum mengeksekusi.
+
+8. **Skill:** Selalu periksa dan gunakan skill global atau repo yang relevan dengan tugas. Muat skill sebelum mengikuti instruksinya; jangan mengklaim memakai skill tanpa benar-benar memuat dan menjalankannya.
+
+**Kepatuhan:** Aturan ini ketat dan wajib diikuti. Jika ragu apakah suatu tindakan melanggar aturan, berhenti dan tanya user sebelum bertindak.
