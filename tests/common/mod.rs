@@ -164,6 +164,19 @@ pub fn click_selector(visual: &mut VisualTestContext, selector: &'static str) {
     visual.simulate_click(bounds.center(), gpui::Modifiers::none());
 }
 
+/// Tekan tombol kiri di pusat `selector`, geser sejauh `(dx, dy)` px, lalu lepas.
+pub fn drag_selector(visual: &mut VisualTestContext, selector: &'static str, dx: f32, dy: f32) {
+    let bounds = visual
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("selector {selector} tidak ditemukan"));
+    let origin = bounds.center();
+    let target = point(origin.x + px(dx), origin.y + px(dy));
+    visual.simulate_mouse_move(origin, None, gpui::Modifiers::none());
+    visual.simulate_mouse_down(origin, gpui::MouseButton::Left, gpui::Modifiers::none());
+    visual.simulate_mouse_move(target, gpui::MouseButton::Left, gpui::Modifiers::none());
+    visual.simulate_mouse_up(target, gpui::MouseButton::Left, gpui::Modifiers::none());
+}
+
 #[cfg(windows)]
 pub struct DenyWrite {
     path: PathBuf,

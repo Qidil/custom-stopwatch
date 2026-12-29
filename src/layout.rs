@@ -203,6 +203,31 @@ impl Layout {
         rect.width = width.max(minimum_width).min(client_width - rect.x);
         rect.height = height.max(minimum_height).min(client_height - rect.y);
     }
+
+    /// Tetapkan rect penuh dari panel Layout. Nilai di-clamp ke minimum elemen
+    /// dan `bottom_limit`, sehingga hasil ketikan tidak pernah berbeda dari yang
+    /// dirender. Validasi angka dilakukan pemanggil karena input teks tidak
+    /// selalu menghasilkan angka.
+    pub fn set_rect(
+        &mut self,
+        element: Element,
+        rect: Rect,
+        client_width: f32,
+        client_height: f32,
+        bottom_limit: f32,
+    ) {
+        let (minimum_width, minimum_height) = element.minimum();
+        let target = self.rect_mut(element);
+        let limit = if element.is_action() {
+            bottom_limit.min(client_height)
+        } else {
+            client_height
+        };
+        target.width = rect.width.max(minimum_width).min(client_width);
+        target.height = rect.height.max(minimum_height).min(limit);
+        target.x = rect.x.clamp(0.0, (client_width - target.width).max(0.0));
+        target.y = rect.y.clamp(0.0, (limit - target.height).max(0.0));
+    }
 }
 
 #[cfg(test)]
@@ -299,5 +324,99 @@ mod tests {
 
         assert!(clamped.start.y + clamped.start.height <= 376.0);
         assert!(clamped.start.y >= 0.0);
+    }
+
+    #[test]
+    fn set_rect_applies_the_typed_value() {
+        let mut layout = Layout::default();
+        layout.set_rect(
+            Element::Timer,
+            Rect {
+                x: 100.0,
+                y: 120.0,
+                width: 300.0,
+                height: 90.0,
+            },
+            1000.0,
+            640.0,
+            640.0,
+        );
+
+        assert_eq!(
+            layout.timer,
+            Rect {
+                x: 100.0,
+                y: 120.0,
+                width: 300.0,
+                height: 90.0
+            }
+        );
+    }
+
+    #[test]
+    fn set_rect_clamps_to_the_minimum_size() {
+        let mut layout = Layout::default();
+        layout.set_rect(
+            Element::Label,
+            Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 10.0,
+                height: 5.0,
+            },
+            1000.0,
+            640.0,
+            640.0,
+        );
+
+        assert_eq!(layout.label.width, 60.0);
+        assert_eq!(layout.label.height, 24.0);
+    }
+
+    #[test]
+    fn set_rect_keeps_the_element_inside_the_client_area() {
+        let mut layout = Layout::default();
+        layout.set_rect(
+            Element::Start,
+            Rect {
+                x: 900.0,
+                y: 600.0,
+                width: 400.0,
+                height: 400.0,
+            },
+            720.0,
+            480.0,
+            376.0,
+        );
+
+        assert!(layout.start.x + layout.start.width <= 720.0);
+        assert!(
+            layout.start.y + layout.start.height <= 376.0,
+            "tombol aksi tidak boleh melewati batas Keycap"
+        );
+    }
+
+    #[test]
+    fn set_rect_leaves_label_and_timer_free_of_the_keycap_limit() {
+        let mut layout = Layout::default();
+        layout.set_rect(
+            Element::Timer,
+            Rect {
+                x: 0.0,
+                y: 400.0,
+                width: 200.0,
+                height: 200.0,
+            },
+            720.0,
+            480.0,
+            376.0,
+        );
+
+        // Timer hanya di-clamp ke client area, tidak ke batas Keycap.
+        assert!(layout.timer.y + layout.timer.height <= 480.0);
+        assert!(
+            layout.timer.y + layout.timer.height > 376.0,
+            "batas Keycap tidak boleh berlaku untuk Timer"
+        );
     }
 }

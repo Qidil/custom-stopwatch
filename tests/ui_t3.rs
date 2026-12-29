@@ -5,7 +5,9 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use common::{DenyWrite, FakeTime, RejectFonts, click_selector, open_view, open_view_sized};
+use common::{
+    DenyWrite, FakeTime, RejectFonts, click_selector, drag_selector, open_view, open_view_sized,
+};
 use custom_stopwatch::assets::DataFolder;
 use custom_stopwatch::layout::Element;
 use custom_stopwatch::settings::Settings;
@@ -413,6 +415,382 @@ async fn action_buttons_stay_above_the_shortcut_panel_at_minimum_size(cx: &mut T
     .await;
 
     assert_buttons_clear_panel(&mut visual, 720.0, 480.0).await;
+}
+
+#[gpui::test]
+async fn resizing_an_element_handle_changes_its_size(cx: &mut TestAppContext) {
+    let data = Rc::new(DataFolder::at(temp_root("layout-resize")).expect("data folder"));
+    let (view, mut visual) =
+        open_view(Rc::new(FakeTime::new(Nanos::ZERO)), Some(data), true, cx).await;
+
+    click_selector(&mut visual, "control-gear");
+    click_selector(&mut visual, "control-layout-row-timer");
+
+    let before = view.read_with(&visual, |view, _| view.layout_rect(Element::Timer));
+    drag_selector(&mut visual, "control-resize-timer", 60.0, 20.0);
+
+    let after = view.read_with(&visual, |view, _| view.layout_rect(Element::Timer));
+
+    assert!(
+        after.width > before.width,
+        "resize harus melebarkan Timer: {before:?} -> {after:?}"
+    );
+    assert!(
+        after.height > before.height,
+        "resize harus meninggikan Timer: {before:?} -> {after:?}"
+    );
+    assert_eq!(after.x, before.x, "resize tidak boleh menggeser posisi");
+    assert_eq!(after.y, before.y, "resize tidak boleh menggeser posisi");
+}
+
+#[gpui::test]
+async fn moving_an_element_changes_its_position(cx: &mut TestAppContext) {
+    let data = Rc::new(DataFolder::at(temp_root("layout-move")).expect("data folder"));
+    let (view, mut visual) =
+        open_view(Rc::new(FakeTime::new(Nanos::ZERO)), Some(data), true, cx).await;
+
+    click_selector(&mut visual, "control-gear");
+    click_selector(&mut visual, "control-layout-row-timer");
+
+    let before = view.read_with(&visual, |view, _| view.layout_rect(Element::Timer));
+    drag_selector(&mut visual, "control-timer", 40.0, 30.0);
+
+    let after = view.read_with(&visual, |view, _| view.layout_rect(Element::Timer));
+
+    assert_eq!(after.x, before.x + 40.0);
+    assert_eq!(after.y, before.y + 30.0);
+    assert_eq!(after.width, before.width);
+    assert_eq!(after.height, before.height);
+}
+
+#[gpui::test]
+async fn an_empty_label_still_has_a_layout_target(cx: &mut TestAppContext) {
+    let data = Rc::new(DataFolder::at(temp_root("label-empty-target")).expect("data folder"));
+    let mut settings = Settings::default();
+    settings.set_label("");
+    data.save_settings(&settings).expect("settings disimpan");
+
+    let (view, mut visual) =
+        open_view(Rc::new(FakeTime::new(Nanos::ZERO)), Some(data), true, cx).await;
+
+    assert!(visual.debug_bounds("control-label").is_none());
+
+    click_selector(&mut visual, "control-gear");
+
+    assert!(
+        visual.debug_bounds("control-label-target").is_some(),
+        "Label kosong harus tetap punya target di Layout Mode"
+    );
+
+    let before = view.read_with(&visual, |view, _| view.layout_rect(Element::Label));
+    drag_selector(&mut visual, "control-label-target", 25.0, 15.0);
+    let after = view.read_with(&visual, |view, _| view.layout_rect(Element::Label));
+
+    assert_eq!(after.x, before.x + 25.0);
+    assert_eq!(after.y, before.y + 15.0);
+}
+
+#[gpui::test]
+async fn label_selection_box_follows_the_rendered_text_width(cx: &mut TestAppContext) {
+    let data = Rc::new(DataFolder::at(temp_root("label-selection")).expect("data folder"));
+    let mut settings = Settings::default();
+    settings.set_label("WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW");
+    data.save_settings(&settings).expect("settings disimpan");
+
+    let (view, mut visual) =
+        open_view(Rc::new(FakeTime::new(Nanos::ZERO)), Some(data), true, cx).await;
+
+    click_selector(&mut visual, "control-gear");
+    click_selector(&mut visual, "control-layout-row-label");
+
+    let text = visual
+        .debug_bounds("control-label-text")
+        .expect("teks label");
+    let selection = visual
+        .debug_bounds("control-layout-selection")
+        .expect("kotak seleksi");
+    let minimum = px(Element::Label.minimum().0);
+
+    assert_eq!(
+        selection.size.width, text.size.width,
+        "kotak seleksi harus selebar teks yang dirender"
+    );
+    assert!(
+        selection.size.width >= minimum,
+        "kotak seleksi tidak boleh lebih sempit dari minimum Label"
+    );
+    assert!(
+        (selection.origin.x - text.origin.x).abs() <= px(1.0),
+        "kotak seleksi harus sejajar teks: seleksi {}, teks {}",
+        selection.origin.x,
+        text.origin.x
+    );
+    assert!(
+        (selection.origin.y - text.origin.y).abs() <= px(1.0),
+        "posisi vertikal harus sejajar"
+    );
+
+    // Kotak seleksi tetap menjadi target drag dan resize untuk Label.
+    let before = view.read_with(&visual, |view, _| view.layout_rect(Element::Label));
+    drag_selector(&mut visual, "control-resize-label", 30.0, 0.0);
+    let after = view.read_with(&visual, |view, _| view.layout_rect(Element::Label));
+
+    assert!(
+        after.width > before.width,
+        "handle resize Label harus tetap berfungsi: {before:?} -> {after:?}"
+    );
+}
+
+#[gpui::test]
+async fn label_selection_box_shrinks_for_a_short_label(cx: &mut TestAppContext) {
+    let data = Rc::new(DataFolder::at(temp_root("label-selection-short")).expect("data folder"));
+    let mut settings = Settings::default();
+    settings.set_label("x");
+    data.save_settings(&settings).expect("settings disimpan");
+
+    let (_view, mut visual) =
+        open_view(Rc::new(FakeTime::new(Nanos::ZERO)), Some(data), true, cx).await;
+
+    click_selector(&mut visual, "control-gear");
+    click_selector(&mut visual, "control-layout-row-label");
+
+    let text = visual
+        .debug_bounds("control-label-text")
+        .expect("teks label");
+    let selection = visual
+        .debug_bounds("control-layout-selection")
+        .expect("kotak seleksi");
+    let stored = px(220.0);
+
+    assert!(
+        selection.size.width < stored,
+        "kotak seleksi harus lebih sempit dari rect tersimpan untuk label pendek"
+    );
+    assert!(
+        selection.size.width >= text.size.width,
+        "kotak seleksi tidak boleh memotong teks"
+    );
+    assert_eq!(
+        selection.size.width,
+        px(Element::Label.minimum().0),
+        "label sangat pendek memakai lebar minimum elemen"
+    );
+}
+
+#[gpui::test]
+async fn layout_panel_edits_coordinates_directly(cx: &mut TestAppContext) {
+    let data = Rc::new(DataFolder::at(temp_root("layout-fields")).expect("data folder"));
+    let (view, mut visual) =
+        open_view(Rc::new(FakeTime::new(Nanos::ZERO)), Some(data), true, cx).await;
+
+    click_selector(&mut visual, "control-gear");
+    click_selector(&mut visual, "control-layout-row-timer");
+
+    for selector in [
+        "control-layout-x",
+        "control-layout-y",
+        "control-layout-width",
+        "control-layout-height",
+    ] {
+        assert!(
+            visual.debug_bounds(selector).is_some(),
+            "input {selector} tidak ditemukan"
+        );
+    }
+
+    click_selector(&mut visual, "control-layout-x");
+    for _ in 0..12 {
+        visual.simulate_keystrokes("backspace");
+    }
+    visual.simulate_input("320");
+
+    let rect = view.read_with(&visual, |view, _| view.layout_rect(Element::Timer));
+    assert_eq!(rect.x, 320.0, "nilai x yang diketik harus diterapkan");
+}
+
+#[gpui::test]
+async fn layout_panel_rejects_non_numeric_coordinates(cx: &mut TestAppContext) {
+    let data = Rc::new(DataFolder::at(temp_root("layout-fields-invalid")).expect("data folder"));
+    let (view, mut visual) =
+        open_view(Rc::new(FakeTime::new(Nanos::ZERO)), Some(data), true, cx).await;
+
+    click_selector(&mut visual, "control-gear");
+    click_selector(&mut visual, "control-layout-row-timer");
+
+    // Ketik di atas nilai yang ada: setiap keystroke diterapkan langsung, jadi
+    // isi field selalu utuh dan hanya karakter terakhir yang tidak valid.
+    let before = view.read_with(&visual, |view, _| view.layout_rect(Element::Timer));
+
+    click_selector(&mut visual, "control-layout-x");
+    visual.simulate_input("z");
+
+    let after = view.read_with(&visual, |view, _| view.layout_rect(Element::Timer));
+
+    assert_eq!(after, before, "nilai lama harus dipertahankan");
+    assert!(
+        visual.debug_bounds("control-settings-error").is_some(),
+        "input tidak valid harus menampilkan error inline"
+    );
+}
+
+#[gpui::test]
+async fn layout_panel_clamps_typed_coordinates(cx: &mut TestAppContext) {
+    let data = Rc::new(DataFolder::at(temp_root("layout-fields-clamp")).expect("data folder"));
+    let (view, mut visual) =
+        open_view(Rc::new(FakeTime::new(Nanos::ZERO)), Some(data), true, cx).await;
+
+    click_selector(&mut visual, "control-gear");
+    click_selector(&mut visual, "control-layout-row-timer");
+
+    click_selector(&mut visual, "control-layout-width");
+    for _ in 0..12 {
+        visual.simulate_keystrokes("backspace");
+    }
+    visual.simulate_input("10");
+
+    let rect = view.read_with(&visual, |view, _| view.layout_rect(Element::Timer));
+    assert_eq!(rect.width, 120.0, "lebar harus di-clamp ke minimum Timer");
+}
+
+#[gpui::test]
+async fn every_element_can_be_resized_from_its_handle(cx: &mut TestAppContext) {
+    let data = Rc::new(DataFolder::at(temp_root("layout-resize-all")).expect("data folder"));
+    let (view, mut visual) =
+        open_view(Rc::new(FakeTime::new(Nanos::ZERO)), Some(data), true, cx).await;
+
+    click_selector(&mut visual, "control-gear");
+
+    for (element, row, handle) in [
+        (
+            Element::Label,
+            "control-layout-row-label",
+            "control-resize-label",
+        ),
+        (
+            Element::Timer,
+            "control-layout-row-timer",
+            "control-resize-timer",
+        ),
+        (
+            Element::Start,
+            "control-layout-row-start",
+            "control-resize-start",
+        ),
+        (
+            Element::Pause,
+            "control-layout-row-pause",
+            "control-resize-pause",
+        ),
+        (
+            Element::Reset,
+            "control-layout-row-reset",
+            "control-resize-reset",
+        ),
+        (
+            Element::Split,
+            "control-layout-row-split",
+            "control-resize-split",
+        ),
+    ] {
+        click_selector(&mut visual, row);
+        let before = view.read_with(&visual, |view, _| view.layout_rect(element));
+        drag_selector(&mut visual, handle, 30.0, 20.0);
+        let after = view.read_with(&visual, |view, _| view.layout_rect(element));
+
+        assert!(
+            after.width > before.width,
+            "{element:?} tidak melebar: {before:?} -> {after:?}"
+        );
+        assert!(
+            after.height > before.height,
+            "{element:?} tidak meninggi: {before:?} -> {after:?}"
+        );
+        assert_eq!(after.x, before.x, "{element:?} bergeser saat resize");
+        assert_eq!(after.y, before.y, "{element:?} bergeser saat resize");
+    }
+}
+
+#[gpui::test]
+async fn titlebar_drag_area_does_not_cover_the_buttons(cx: &mut TestAppContext) {
+    let data = Rc::new(DataFolder::at(temp_root("titlebar-drag")).expect("data folder"));
+    let (_view, mut visual) =
+        open_view(Rc::new(FakeTime::new(Nanos::ZERO)), Some(data), true, cx).await;
+
+    let drag = visual
+        .debug_bounds("control-titlebar-drag")
+        .expect("area drag titlebar");
+    let gear = visual.debug_bounds("control-gear").expect("tombol gear");
+    let fullscreen = visual
+        .debug_bounds("control-fullscreen")
+        .expect("tombol fullscreen");
+
+    assert!(
+        drag.origin.x + drag.size.width <= gear.origin.x,
+        "area drag tidak boleh menutupi tombol gear"
+    );
+    assert!(
+        gear.origin.x + gear.size.width <= fullscreen.origin.x,
+        "gear harus berada di kiri tombol fullscreen"
+    );
+    assert_eq!(drag.size.height, px(36.0));
+}
+
+#[gpui::test]
+async fn fullscreen_key_does_not_break_hidden_mode_or_the_drawer(cx: &mut TestAppContext) {
+    let data = Rc::new(DataFolder::at(temp_root("fullscreen-state")).expect("data folder"));
+    let (view, mut visual) =
+        open_view(Rc::new(FakeTime::new(Nanos::ZERO)), Some(data), true, cx).await;
+
+    click_selector(&mut visual, "control-gear");
+    assert!(visual.debug_bounds("control-drawer").is_some());
+
+    visual.simulate_keystrokes("f11");
+
+    assert!(visual.debug_bounds("control-drawer").is_some());
+    assert!(!view.read_with(&visual, |view, _| view.hidden()));
+
+    visual.simulate_keystrokes("t");
+
+    assert!(view.read_with(&visual, |view, _| view.hidden()));
+    assert!(visual.debug_bounds("control-drawer").is_none());
+
+    visual.simulate_keystrokes("f11");
+
+    assert!(view.read_with(&visual, |view, _| view.hidden()));
+    assert!(visual.debug_bounds("control-drawer").is_none());
+}
+
+#[gpui::test]
+async fn reset_layout_restores_defaults_and_syncs_the_fields(cx: &mut TestAppContext) {
+    let data = Rc::new(DataFolder::at(temp_root("layout-reset")).expect("data folder"));
+    let (view, mut visual) =
+        open_view(Rc::new(FakeTime::new(Nanos::ZERO)), Some(data), true, cx).await;
+
+    click_selector(&mut visual, "control-gear");
+    click_selector(&mut visual, "control-layout-row-timer");
+    drag_selector(&mut visual, "control-timer", 60.0, 40.0);
+
+    let moved = view.read_with(&visual, |view, _| view.layout_rect(Element::Timer));
+    assert_ne!(moved.x, 250.0);
+
+    click_selector(&mut visual, "control-reset-layout");
+
+    let reset = view.read_with(&visual, |view, _| view.layout_rect(Element::Timer));
+    assert_eq!(reset.x, 250.0);
+    assert_eq!(reset.y, 104.0);
+    assert_eq!(reset.width, 500.0);
+    assert_eq!(reset.height, 110.0);
+
+    // Elemen lain tidak ikut berubah.
+    assert_eq!(
+        view.read_with(&visual, |view, _| view.layout_rect(Element::Label)),
+        custom_stopwatch::layout::Rect {
+            x: 390.0,
+            y: 56.0,
+            width: 220.0,
+            height: 32.0
+        }
+    );
 }
 
 #[gpui::test]

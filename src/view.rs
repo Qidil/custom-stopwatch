@@ -9,11 +9,11 @@ use std::time::Instant;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyView, App, AppContext, ClickEvent, Context, Div, Entity, FocusHandle, Focusable, FontWeight,
-    ImageFormat, InteractiveElement, IntoElement, KeyBinding, MouseButton, MouseDownEvent,
-    MouseMoveEvent, ObjectFit, ParentElement, PathPromptOptions, Render, Rgba, ScrollHandle,
-    SharedString, Stateful, StatefulInteractiveElement, Styled, StyledImage, Subscription, Window,
-    actions, div, img, px, rgb,
+    AnyView, App, AppContext, ClickEvent, Context, Div, Entity, FocusHandle, Focusable, Font,
+    FontWeight, ImageFormat, InteractiveElement, IntoElement, KeyBinding, MouseButton,
+    MouseDownEvent, MouseMoveEvent, ObjectFit, ParentElement, PathPromptOptions, Render, Rgba,
+    ScrollHandle, SharedString, Stateful, StatefulInteractiveElement, Styled, StyledImage,
+    Subscription, TextRun, Window, WindowControlArea, actions, div, img, px, rgb,
 };
 
 use crate::assets::{DataFolder, font_family};
@@ -28,10 +28,44 @@ use crate::timer::{Action, Nanos, Phase, Stopwatch, format_elapsed};
 
 actions!(
     stopwatch,
-    [StartTimer, PauseTimer, ResetTimer, SplitTimer, ToggleHidden]
+    [
+        StartTimer,
+        PauseTimer,
+        ResetTimer,
+        SplitTimer,
+        ToggleHidden,
+        ToggleFullscreen
+    ]
 );
 
 const SHORTCUT_NOTE: &str = "Q Start · W Pause · R Reset · E Split · T Hide/Unhide";
+
+/// Empat field koordinat yang dapat diketik di panel Layout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LayoutField {
+    X,
+    Y,
+    Width,
+    Height,
+}
+
+impl LayoutField {
+    const ALL: [LayoutField; 4] = [
+        LayoutField::X,
+        LayoutField::Y,
+        LayoutField::Width,
+        LayoutField::Height,
+    ];
+
+    fn key(self) -> &'static str {
+        match self {
+            LayoutField::X => "x",
+            LayoutField::Y => "y",
+            LayoutField::Width => "width",
+            LayoutField::Height => "height",
+        }
+    }
+}
 
 /// Sumber waktu monotonic untuk view; dapat di-override pada tes.
 pub trait TimeSource {
@@ -155,6 +189,10 @@ pub struct StopwatchView {
     split_list: Entity<SplitList>,
     label_input: Entity<TextInput>,
     color_inputs: Vec<Entity<TextInput>>,
+    layout_inputs: Vec<Entity<TextInput>>,
+    /// Ukuran client area terakhir yang dirender; dipakai untuk memvalidasi
+    /// koordinat yang diketik karena event input tidak membawa `Window`.
+    client_size: (f32, f32),
     #[expect(
         dead_code,
         reason = "subscription menjaga observer input teks tetap hidup"
@@ -167,6 +205,7 @@ pub struct StopwatchView {
     font_error: Option<String>,
     background_error: Option<String>,
     color_error: Option<String>,
+    layout_error: Option<String>,
 }
 
 impl StopwatchView {
@@ -222,6 +261,27 @@ impl StopwatchView {
             })
             .collect::<Vec<_>>();
 
+        let layout_inputs = LayoutField::ALL
+            .into_iter()
+            .map(|field| {
+                let input = cx.new(|cx| {
+                    TextInput::new(
+                        format!("layout-{}", field.key()),
+                        format!("Layout {}", field.key()),
+                        String::new(),
+                        cx,
+                    )
+                });
+                subscriptions.push(cx.subscribe(
+                    &input,
+                    move |this, _, event: &TextChanged, cx| {
+                        this.set_layout_from_input(field, &event.0, cx)
+                    },
+                ));
+                input
+            })
+            .collect::<Vec<_>>();
+
         let mut view = Self {
             stopwatch: Stopwatch::new(),
             time,
@@ -237,6 +297,8 @@ impl StopwatchView {
             split_list: cx.new(|_| SplitList::default()),
             label_input,
             color_inputs,
+            layout_inputs,
+            client_size: (theme::WINDOW_WIDTH, theme::WINDOW_HEIGHT),
             subscriptions,
             active_font_family: SharedString::from(theme::FONT_FAMILY),
             fonts,
@@ -245,6 +307,7 @@ impl StopwatchView {
             font_error,
             background_error: None,
             color_error: None,
+            layout_error: None,
         };
         if let Some(relative) = view.settings.font().map(str::to_string) {
             match view.load_font(&relative, cx) {
@@ -326,12 +389,13 @@ impl StopwatchView {
             .collect()
     }
 
-    /// Error aktif: font, background, warna, lalu folder data.
+    /// Error aktif: font, background, warna, layout, lalu folder data.
     pub fn active_error(&self) -> Option<&str> {
         self.font_error
             .as_deref()
             .or(self.background_error.as_deref())
             .or(self.color_error.as_deref())
+            .or(self.layout_error.as_deref())
             .or(self.data_error.as_deref())
     }
 
@@ -340,7 +404,7 @@ impl StopwatchView {
             Tab::Teks => self.font_error.as_deref(),
             Tab::Background => self.background_error.as_deref(),
             Tab::Warna => self.color_error.as_deref(),
-            Tab::Layout => None,
+            Tab::Layout => self.layout_error.as_deref(),
         }
         .or(self.data_error.as_deref())
     }
@@ -637,7 +701,55 @@ impl StopwatchView {
     fn reset_layout(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.settings.reset_layout();
         self.drag = None;
+        self.sync_layout_inputs(cx);
         self.save(cx);
+    }
+
+    /// Terapkan satu field koordinat yang diketik. Nilai non-angka ditolak dan
+    /// nilai lama dipertahankan; angka valid di-clamp oleh model Layout.
+    fn set_layout_from_input(&mut self, field: LayoutField, text: &str, cx: &mut Context<Self>) {
+        let value = text
+            .trim()
+            .parse::<f32>()
+            .ok()
+            .filter(|value| value.is_finite());
+        let Some(value) = value else {
+            self.layout_error = Some(format!("{} harus berupa angka", field.key()));
+            cx.notify();
+            return;
+        };
+        let mut rect = self.settings.layout().rect(self.selected);
+        match field {
+            LayoutField::X => rect.x = value,
+            LayoutField::Y => rect.y = value,
+            LayoutField::Width => rect.width = value,
+            LayoutField::Height => rect.height = value,
+        }
+        let (width, height) = self.client_size;
+        self.settings.layout_mut().set_rect(
+            self.selected,
+            rect,
+            width,
+            height,
+            theme::keycap_area_top(height),
+        );
+        self.layout_error = None;
+        // Field tidak disinkronkan di sini: menulis ulang saat mengetik akan
+        // menempelkan digit berikutnya ke nilai hasil clamp. Sinkronisasi ulang
+        // dilakukan saat elemen dipilih, drag selesai, atau layout di-reset.
+        self.save(cx);
+    }
+
+    /// Tulis ulang isi input koordinat dari model, tanpa memancarkan event.
+    fn sync_layout_inputs(&mut self, cx: &mut Context<Self>) {
+        let rect = self.settings.layout().rect(self.selected);
+        let values = [rect.x, rect.y, rect.width, rect.height];
+        for (input, value) in self.layout_inputs.iter().zip(values) {
+            let input = input.clone();
+            input.update(cx, |input, cx| {
+                input.set_content(format!("{}", value.round()), cx);
+            });
+        }
     }
 
     fn begin_drag(
@@ -657,6 +769,7 @@ impl StopwatchView {
             origin: (event.position.x.as_f32(), event.position.y.as_f32()),
             rect: self.settings.layout().rect(element),
         });
+        self.sync_layout_inputs(cx);
         cx.notify();
     }
 
@@ -692,6 +805,7 @@ impl StopwatchView {
 
     fn end_drag(&mut self, cx: &mut Context<Self>) {
         if self.drag.take().is_some() {
+            self.sync_layout_inputs(cx);
             self.save(cx);
         }
     }
@@ -744,6 +858,10 @@ impl StopwatchView {
     }
 
     fn render_titlebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        // GPUI Windows tidak mengimplementasikan `start_window_move()`, jadi area
+        // drag memakai `WindowControlArea::Drag` yang dipetakan ke `HTCAPTION`.
+        // Area drag dipisah dari grup tombol: hit-test Windows menelan klik pada
+        // elemen yang menandai dirinya sebagai area drag, termasuk anak-anaknya.
         div()
             .id("titlebar")
             .absolute()
@@ -755,19 +873,27 @@ impl StopwatchView {
             .items_center()
             .justify_between()
             .bg(theme::titlebar_scrim())
-            .px(px(8.0))
-            .on_mouse_down(MouseButton::Left, |event, window, _| {
-                if event.click_count == 2 {
-                    window.zoom_window();
-                } else {
-                    window.start_window_move();
-                }
-            })
             .child(
                 div()
-                    .text_size(px(theme::TITLEBAR_FONT_SIZE))
-                    .text_color(theme::muted())
-                    .child("Stopwatch"),
+                    .id("titlebar-drag")
+                    .debug_selector(|| "control-titlebar-drag".to_string())
+                    .flex_1()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .px(px(8.0))
+                    .window_control_area(WindowControlArea::Drag)
+                    .on_mouse_down(MouseButton::Left, |event, window, _| {
+                        if event.click_count == 2 {
+                            window.zoom_window();
+                        }
+                    })
+                    .child(
+                        div()
+                            .text_size(px(theme::TITLEBAR_FONT_SIZE))
+                            .text_color(theme::muted())
+                            .child("Stopwatch"),
+                    ),
             )
             .child(
                 div()
@@ -785,6 +911,13 @@ impl StopwatchView {
                             }),
                         ))
                     })
+                    .child(self.titlebar_button(
+                        "fullscreen",
+                        "\u{26F6}",
+                        "Fullscreen",
+                        theme::hovered(theme::titlebar_scrim()),
+                        |_, window, _| window.toggle_fullscreen(),
+                    ))
                     .child(self.titlebar_button(
                         "minimize",
                         "\u{2013}",
@@ -1106,6 +1239,9 @@ impl StopwatchView {
                         .text_size(px(theme::LABEL_FONT_SIZE))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(self.settings.color(Element::Label)))
+                        // Hanya di Layout Mode: teks satu baris supaya kotak seleksi
+                        // bisa mengikuti lebar glyph. Mode normal tetap boleh wrap.
+                        .when(layout_mode, gpui::Styled::whitespace_nowrap)
                         .when(layout_mode, |this| {
                             this.cursor(gpui::CursorStyle::OpenHand).on_mouse_down(
                                 MouseButton::Left,
@@ -1114,7 +1250,35 @@ impl StopwatchView {
                                 }),
                             )
                         })
-                        .child(self.settings.label().to_string()),
+                        .child(
+                            div()
+                                .id("label-text")
+                                .debug_selector(|| "control-label-text".to_string())
+                                .child(self.settings.label().to_string()),
+                        ),
+                )
+            })
+            // Label kosong tetap punya target di Layout Mode tanpa menampilkan teks.
+            .when(layout_mode && self.settings.label().is_empty(), |this| {
+                this.child(
+                    div()
+                        .id("label-target")
+                        .debug_selector(|| "control-label-target".to_string())
+                        .absolute()
+                        .left(px(label.x))
+                        .top(px(label.y))
+                        .w(px(label.width))
+                        .h(px(label.height))
+                        .border_1()
+                        .border_dashed()
+                        .border_color(theme::border())
+                        .cursor(gpui::CursorStyle::OpenHand)
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, event, _, cx| {
+                                this.begin_drag(Element::Label, DragMode::Move, event, cx)
+                            }),
+                        ),
                 )
             })
             .child(
@@ -1201,7 +1365,7 @@ impl StopwatchView {
                 ))
             })
             .when(layout_mode, |this| {
-                this.child(self.render_selection(layout, cx))
+                this.child(self.render_selection(layout, window, cx))
             })
             .when(!self.hidden, |this| this.child(self.render_keycaps(cx)))
             .on_mouse_move(cx.listener(Self::drag_to))
@@ -1215,21 +1379,64 @@ impl StopwatchView {
             )
     }
 
+    /// Lebar teks **Label** yang sebenarnya dirender pada font aktif.
+    fn label_text_width(&self, window: &Window) -> f32 {
+        let text = self.settings.label();
+        if text.is_empty() {
+            return 0.0;
+        }
+        let font = Font {
+            family: self.active_font_family.clone(),
+            weight: FontWeight::SEMIBOLD,
+            ..Font::default()
+        };
+        window
+            .text_system()
+            .shape_line(
+                SharedString::from(text),
+                px(theme::LABEL_FONT_SIZE),
+                &[TextRun {
+                    len: text.len(),
+                    font,
+                    color: theme::primary().into(),
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                }],
+                None,
+            )
+            .width()
+            .as_f32()
+    }
+
     /// Outline `2 px` accent + handle resize `12×12` untuk elemen terpilih.
+    /// Untuk **Label**, kotaknya mengikuti lebar teks yang dirender, bukan lebar
+    /// rect tersimpan, sehingga tidak pernah memotong glyph.
     fn render_selection(
         &self,
         layout: crate::layout::Layout,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let rect = layout.rect(self.selected);
         let key = self.selected.key();
+        let (minimum_width, _) = self.selected.minimum();
+        let (x, width) = if self.selected == Element::Label {
+            // Teks Label selalu satu baris, jadi lebar glyph = lebar teks. Kotak
+            // dipusatkan pada rect tersimpan dan tidak pernah lebih sempit dari
+            // minimum elemen, supaya handle resize tetap terjangkau.
+            let text_width = self.label_text_width(window).max(minimum_width);
+            (rect.x + (rect.width - text_width) / 2.0, text_width)
+        } else {
+            (rect.x, rect.width)
+        };
         div()
             .id("layout-selection")
             .debug_selector(|| "control-layout-selection".to_string())
             .absolute()
-            .left(px(rect.x))
+            .left(px(x))
             .top(px(rect.y))
-            .w(px(rect.width))
+            .w(px(width))
             .h(px(rect.height))
             .border_2()
             .border_color(theme::accent())
@@ -1247,7 +1454,10 @@ impl StopwatchView {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, event, _, cx| {
-                            this.begin_drag(this.selected, DragMode::Resize, event, cx)
+                            this.begin_drag(this.selected, DragMode::Resize, event, cx);
+                            // Tanpa ini event bubbling ke elemen induk dan drag
+                            // kedua menimpa mode Resize dengan mode Move.
+                            cx.stop_propagation();
                         }),
                     ),
             )
@@ -1372,7 +1582,6 @@ impl StopwatchView {
             .flex_col()
             .gap(px(8.0))
             .children(Element::ALL.into_iter().map(|element| {
-                let rect = self.settings.layout().rect(element);
                 let selected = self.selected == element;
                 div()
                     .id(SharedString::from(format!("layout-row-{}", element.key())))
@@ -1391,17 +1600,32 @@ impl StopwatchView {
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.selected = element;
+                        this.sync_layout_inputs(cx);
                         cx.notify();
                     }))
-                    .child(format!(
-                        "{}  x {}  y {}  w {}  h {}",
-                        element.name(),
-                        rect.x,
-                        rect.y,
-                        rect.width,
-                        rect.height
-                    ))
+                    .child(element.name())
             }))
+            .child(
+                div()
+                    .id("layout-fields")
+                    .debug_selector(|| "control-layout-fields".to_string())
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .text_size(px(theme::TITLEBAR_FONT_SIZE))
+                    .text_color(theme::muted())
+                    .child(self.selected.name())
+                    .children(LayoutField::ALL.into_iter().zip(&self.layout_inputs).map(
+                        |(field, input)| {
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(div().w(px(64.0)).child(field.key()))
+                                .child(div().flex_1().child(input.clone()))
+                        },
+                    )),
+            )
             .child(Self::panel_button(
                 "reset-layout",
                 "Reset layout",
@@ -1621,6 +1845,15 @@ impl Render for StopwatchView {
             window.request_animation_frame();
         }
 
+        // Input koordinat memvalidasi terhadap client area terakhir yang dirender,
+        // karena event input teks tidak membawa `Window`.
+        let size = window.viewport_size();
+        let client_size = (size.width.as_f32(), size.height.as_f32());
+        if client_size != self.client_size {
+            self.client_size = client_size;
+            self.sync_layout_inputs(cx);
+        }
+
         div()
             .relative()
             .size_full()
@@ -1642,6 +1875,9 @@ impl Render for StopwatchView {
             }))
             .on_action(cx.listener(|this, _: &ToggleHidden, window, cx| {
                 this.toggle_hidden(window, cx);
+            }))
+            .on_action(cx.listener(|_, _: &ToggleFullscreen, window, _| {
+                window.toggle_fullscreen();
             }))
             .child(self.render_canvas(window, cx))
             .child(self.render_titlebar(cx))
@@ -1680,7 +1916,8 @@ pub fn register_fonts(cx: &App) -> gpui::Result<()> {
     ])
 }
 
-/// Binding keyboard tetap: `Q` Start, `W` Pause, `R` Reset, `E` Split, `T` Hide/Unhide.
+/// Binding keyboard tetap: `Q` Start, `W` Pause, `R` Reset, `E` Split, `T` Hide/Unhide,
+/// `F11` Fullscreen.
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("q", StartTimer, Some("Stopwatch && !TextInput")),
@@ -1688,6 +1925,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("r", ResetTimer, Some("Stopwatch && !TextInput")),
         KeyBinding::new("e", SplitTimer, Some("Stopwatch && !TextInput")),
         KeyBinding::new("t", ToggleHidden, Some("Stopwatch && !TextInput")),
+        KeyBinding::new("f11", ToggleFullscreen, Some("Stopwatch && !TextInput")),
         KeyBinding::new("backspace", DeleteBackward, Some("TextInput")),
         KeyBinding::new("delete", DeleteForward, Some("TextInput")),
         KeyBinding::new("left", MoveLeft, Some("TextInput")),

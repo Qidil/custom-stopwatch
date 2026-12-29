@@ -63,6 +63,16 @@ impl TextInput {
         self.focus_handle.is_focused(window)
     }
 
+    /// Ganti isi tanpa memancarkan event; dipakai saat nilai datang dari kontrol
+    /// lain (drag, resize, Reset layout) agar input tidak memicu simpan balik.
+    pub(crate) fn set_content(&mut self, content: String, cx: &mut Context<Self>) {
+        let end = content.len();
+        self.content = content;
+        self.selected_range = end..end;
+        self.selection_reversed = false;
+        cx.notify();
+    }
+
     fn cursor_offset(&self) -> usize {
         if self.selection_reversed {
             self.selected_range.start
