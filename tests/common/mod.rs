@@ -115,6 +115,17 @@ pub async fn open_view(
     focus: bool,
     cx: &mut TestAppContext,
 ) -> (gpui::Entity<StopwatchView>, VisualTestContext) {
+    open_view_sized(time, data, focus, 1000.0, 640.0, cx).await
+}
+
+pub async fn open_view_sized(
+    time: Rc<FakeTime>,
+    data: Option<Rc<DataFolder>>,
+    focus: bool,
+    width: f32,
+    height: f32,
+    cx: &mut TestAppContext,
+) -> (gpui::Entity<StopwatchView>, VisualTestContext) {
     let window = cx
         .update(|cx| {
             bind_keys(cx);
@@ -122,7 +133,7 @@ pub async fn open_view(
                 gpui::WindowOptions {
                     window_bounds: Some(gpui::WindowBounds::Windowed(gpui::Bounds {
                         origin: point(px(0.0), px(0.0)),
-                        size: size(px(1000.0), px(640.0)),
+                        size: size(px(width), px(height)),
                     })),
                     ..Default::default()
                 },

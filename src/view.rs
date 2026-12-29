@@ -18,7 +18,7 @@ use gpui::{
 
 use crate::assets::{DataFolder, font_family};
 use crate::layout::{Element, Rect};
-use crate::settings::{Settings, parse_hex};
+use crate::settings::Settings;
 use crate::text_input::{
     DeleteBackward, DeleteForward, MoveLeft, MoveRight, SelectLeft, SelectRight, TextChanged,
     TextInput,
@@ -30,10 +30,6 @@ actions!(
     stopwatch,
     [StartTimer, PauseTimer, ResetTimer, SplitTimer, ToggleHidden]
 );
-
-const COLOR_PRESETS: [&str; 8] = [
-    "#F2F4F8", "#15803D", "#B45309", "#B91C1C", "#0369A1", "#38BDF8", "#F87171", "#2A3038",
-];
 
 const SHORTCUT_NOTE: &str = "Q Start · W Pause · R Reset · E Split · T Hide/Unhide";
 
@@ -405,7 +401,11 @@ impl StopwatchView {
     }
 
     /// Keycap `T` hanya boleh menyembunyikan; unhide wajib lewat keyboard.
-    fn hide(&mut self, cx: &mut Context<Self>) {
+    /// Klik Keycap memakai suppression yang sama dengan shortcut keyboard.
+    fn hide(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.input_focused(window, cx) {
+            return;
+        }
         self.hidden = true;
         self.drawer_open = false;
         self.drag = None;
@@ -632,12 +632,6 @@ impl StopwatchView {
                 cx.notify();
             }
         }
-    }
-
-    fn select_color(&mut self, element: Element, hex: &str, cx: &mut Context<Self>) {
-        self.set_color_from_input(element, hex, cx);
-        let input = self.color_inputs[element.index()].clone();
-        input.update(cx, |input, cx| input.set_content(hex.to_string(), cx));
     }
 
     fn reset_layout(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -958,92 +952,122 @@ impl StopwatchView {
                         on_press(event, window, cx);
                     }
                 })
+                // Tanpa ini root view merebut fokus saat mouse-down, sehingga input
+                // teks kehilangan fokus dan suppression Keycap tidak berlaku.
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(shortcut.to_uppercase()),
             )
             .child(
                 div()
                     .h(px(theme::KEYCAP_CAPTION_HEIGHT))
                     .text_size(px(theme::TITLEBAR_FONT_SIZE))
-                    .text_color(theme::muted())
+                    .text_color(theme::primary())
                     .child(caption),
             )
     }
 
     fn render_keycaps(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let running = matches!(self.phase(), Phase::Running);
+        // Panel berpusat pada area di kiri drawer supaya tidak pernah terpotong.
+        let inset = if self.drawer_open {
+            theme::DRAWER_WIDTH
+        } else {
+            0.0
+        };
         div()
             .id("keycaps")
             .debug_selector(|| "control-keycaps".to_string())
             .absolute()
             .left(px(0.0))
-            .right(px(0.0))
+            .right(px(inset))
             .bottom(px(theme::KEYCAP_BOTTOM_MARGIN))
             .flex()
-            .flex_col()
-            .items_center()
-            .gap(px(theme::KEYCAP_GAP))
+            .justify_center()
             .child(
                 div()
-                    .id("shortcut-note")
-                    .debug_selector(|| "control-shortcut-note".to_string())
-                    .h(px(theme::SHORTCUT_NOTE_HEIGHT))
-                    .text_size(px(theme::TITLEBAR_FONT_SIZE))
-                    .text_color(theme::muted())
-                    .child(SHORTCUT_NOTE),
-            )
-            .child(
-                div()
+                    .id("shortcut-panel")
+                    .debug_selector(|| "control-shortcut-panel".to_string())
                     .flex()
+                    .flex_col()
+                    .items_center()
                     .gap(px(theme::KEYCAP_GAP))
-                    .child(self.keycap(
-                        "keycap-q",
-                        "q",
-                        "Start",
-                        self.settings.color(Element::Start),
-                        true,
-                        cx.listener(|this, _, _, cx| this.apply_action(Action::Start, cx)),
-                    ))
-                    .child(self.keycap(
-                        "keycap-w",
-                        "w",
-                        "Pause",
-                        self.settings.color(Element::Pause),
-                        running,
-                        cx.listener(|this, _, _, cx| this.apply_action(Action::Pause, cx)),
-                    ))
-                    .child(self.keycap(
-                        "keycap-r",
-                        "r",
-                        "Reset",
-                        self.settings.color(Element::Reset),
-                        true,
-                        cx.listener(|this, _, _, cx| this.apply_action(Action::Reset, cx)),
-                    ))
-                    .child(self.keycap(
-                        "keycap-e",
-                        "e",
-                        "Split",
-                        self.settings.color(Element::Split),
-                        running,
-                        cx.listener(|this, _, _, cx| this.apply_action(Action::Split, cx)),
-                    ))
-                    .child(self.keycap(
-                        "keycap-t",
-                        "t",
-                        "Hide/Unhide",
-                        theme::BORDER,
-                        true,
-                        cx.listener(|this, _, _, cx| this.hide(cx)),
-                    )),
+                    .px(px(theme::SHORTCUT_PANEL_PADDING))
+                    .rounded(px(theme::KEYCAP_RADIUS))
+                    .bg(theme::titlebar_scrim())
+                    .child(
+                        div()
+                            .id("shortcut-note")
+                            .debug_selector(|| "control-shortcut-note".to_string())
+                            .h(px(theme::SHORTCUT_NOTE_HEIGHT))
+                            .max_w_full()
+                            .truncate()
+                            .text_size(px(theme::TITLEBAR_FONT_SIZE))
+                            .text_color(theme::primary())
+                            .child(SHORTCUT_NOTE),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(theme::KEYCAP_GAP))
+                            .child(self.keycap(
+                                "keycap-q",
+                                "q",
+                                "Start",
+                                self.settings.color(Element::Start),
+                                true,
+                                cx.listener(|this, _, window, cx| {
+                                    this.apply_shortcut(Action::Start, window, cx)
+                                }),
+                            ))
+                            .child(self.keycap(
+                                "keycap-w",
+                                "w",
+                                "Pause",
+                                self.settings.color(Element::Pause),
+                                running,
+                                cx.listener(|this, _, window, cx| {
+                                    this.apply_shortcut(Action::Pause, window, cx)
+                                }),
+                            ))
+                            .child(self.keycap(
+                                "keycap-r",
+                                "r",
+                                "Reset",
+                                self.settings.color(Element::Reset),
+                                true,
+                                cx.listener(|this, _, window, cx| {
+                                    this.apply_shortcut(Action::Reset, window, cx)
+                                }),
+                            ))
+                            .child(self.keycap(
+                                "keycap-e",
+                                "e",
+                                "Split",
+                                self.settings.color(Element::Split),
+                                running,
+                                cx.listener(|this, _, window, cx| {
+                                    this.apply_shortcut(Action::Split, window, cx)
+                                }),
+                            ))
+                            .child(self.keycap(
+                                "keycap-t",
+                                "t",
+                                "Hide/Unhide",
+                                theme::BORDER,
+                                true,
+                                cx.listener(|this, _, window, cx| this.hide(window, cx)),
+                            )),
+                    ),
             )
     }
 
     fn render_canvas(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let size = window.viewport_size();
-        let layout = self
-            .settings
-            .layout()
-            .clamped(size.width.as_f32(), size.height.as_f32());
+        let layout = self.settings.layout().clamped_with_bottom_limit(
+            size.width.as_f32(),
+            size.height.as_f32(),
+            theme::keycap_area_top(size.height.as_f32()),
+        );
         let label = layout.rect(Element::Label);
         let timer = layout.rect(Element::Timer);
         let layout_mode = self.layout_mode();
@@ -1362,7 +1386,7 @@ impl StopwatchView {
                     } else {
                         theme::border()
                     })
-                    .text_size(px(theme::TITLEBAR_FONT_SIZE))
+                    .text_size(px(theme::SETTINGS_BODY_FONT_SIZE))
                     .text_color(theme::primary())
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -1385,7 +1409,7 @@ impl StopwatchView {
             ))
     }
 
-    fn render_color_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_color_panel(&self) -> impl IntoElement {
         div()
             .id("settings-panel-warna")
             .debug_selector(|| "control-panel-warna".to_string())
@@ -1405,30 +1429,6 @@ impl StopwatchView {
                             .text_color(theme::muted())
                             .child(element.name()),
                     )
-                    .child(div().flex().flex_wrap().gap(px(4.0)).children(
-                        COLOR_PRESETS.into_iter().enumerate().map(|(index, hex)| {
-                            div()
-                                .id(SharedString::from(format!(
-                                    "swatch-{}-{index}",
-                                    element.key()
-                                )))
-                                .debug_selector(move || {
-                                    format!("control-swatch-{}-{index}", element.key())
-                                })
-                                .role(gpui::accesskit::Role::Button)
-                                .aria_label(format!("{} {hex}", element.name()))
-                                .w(px(theme::MIN_CLICK_TARGET))
-                                .h(px(theme::MIN_CLICK_TARGET))
-                                .rounded(px(4.0))
-                                .border_1()
-                                .border_color(theme::border())
-                                .bg(rgb(parse_hex(hex).unwrap_or_default()))
-                                .cursor_pointer()
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.select_color(element, hex, cx)
-                                }))
-                        }),
-                    ))
                     .child(self.color_inputs[element.index()].clone())
             }))
     }
@@ -1571,7 +1571,7 @@ impl StopwatchView {
                         this.child(self.render_layout_panel(cx))
                     })
                     .when(self.tab == Tab::Warna, |this| {
-                        this.child(self.render_color_panel(cx))
+                        this.child(self.render_color_panel())
                     })
                     .when(self.tab == Tab::Background, |this| {
                         this.child(self.render_background_panel(cx))

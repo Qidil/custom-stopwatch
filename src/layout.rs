@@ -69,6 +69,11 @@ impl Element {
             Element::Split => 5,
         }
     }
+
+    /// Empat tombol aksi, yaitu semua elemen kecuali Label dan Timer.
+    pub fn is_action(self) -> bool {
+        !matches!(self, Element::Label | Element::Timer)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -150,14 +155,28 @@ impl Layout {
     /// Clamp hanya tampilan; nilai tersimpan tetap sehingga layout kembali saat
     /// window diperbesar.
     pub fn clamped(&self, width: f32, height: f32) -> Self {
+        self.clamped_with_bottom_limit(width, height, height)
+    }
+
+    /// `bottom_limit` hanya berlaku untuk empat tombol aksi, sehingga Label dan
+    /// Timer tetap bebas ditempatkan pengguna. Tinggi tombol juga dipotong agar
+    /// elemen tidak pernah melewati batas, bukan hanya posisinya.
+    pub fn clamped_with_bottom_limit(&self, width: f32, height: f32, bottom_limit: f32) -> Self {
         let mut layout = *self;
         for element in Element::ALL {
             let (minimum_width, minimum_height) = element.minimum();
             let rect = layout.rect_mut(element);
             rect.width = rect.width.min(width).max(minimum_width.min(width));
-            rect.height = rect.height.min(height).max(minimum_height.min(height));
             rect.x = rect.x.clamp(0.0, (width - rect.width).max(0.0));
-            rect.y = rect.y.clamp(0.0, (height - rect.height).max(0.0));
+            let limit = if element.is_action() {
+                bottom_limit.min(height)
+            } else {
+                height
+            };
+            // Tinggi dipotong terhadap batas, bukan terhadap ruang sisa, supaya
+            // tombol tidak pernah gepeng menjadi nol.
+            rect.height = rect.height.min(limit).max(minimum_height.min(limit));
+            rect.y = rect.y.clamp(0.0, (limit - rect.height).max(0.0));
         }
         layout
     }
@@ -221,5 +240,64 @@ mod tests {
         layout.resize_element(Element::Timer, 20.0, 20.0, 1000.0, 640.0);
         assert_eq!(layout.timer.width, 120.0);
         assert_eq!(layout.timer.height, 40.0);
+    }
+
+    #[test]
+    fn action_buttons_stay_above_the_keycap_limit() {
+        let saved = Layout::default();
+        let clamped = saved.clamped_with_bottom_limit(720.0, 480.0, 376.0);
+
+        for element in [
+            Element::Start,
+            Element::Pause,
+            Element::Reset,
+            Element::Split,
+        ] {
+            let rect = clamped.rect(element);
+            assert!(
+                rect.y + rect.height <= 376.0,
+                "{element:?} menimpa area Keycap"
+            );
+        }
+        assert_eq!(
+            saved,
+            Layout::default(),
+            "nilai tersimpan tidak boleh berubah"
+        );
+    }
+
+    #[test]
+    fn bottom_limit_does_not_move_label_or_timer() {
+        let saved = Layout::default();
+        let clamped = saved.clamped_with_bottom_limit(1000.0, 640.0, 376.0);
+
+        assert_eq!(clamped.label, saved.label);
+        assert_eq!(clamped.timer, saved.timer);
+    }
+
+    #[test]
+    fn a_tall_action_button_is_shrunk_to_the_keycap_limit() {
+        let mut layout = Layout::default();
+        layout.start.height = 400.0;
+        layout.start.y = 0.0;
+
+        let clamped = layout.clamped_with_bottom_limit(720.0, 480.0, 376.0);
+
+        assert!(
+            clamped.start.y + clamped.start.height <= 376.0,
+            "tombol tinggi masih menimpa area Keycap"
+        );
+    }
+
+    #[test]
+    fn a_button_pushed_against_the_limit_is_shrunk_not_moved_out() {
+        let mut layout = Layout::default();
+        layout.start.y = 300.0;
+        layout.start.height = 400.0;
+
+        let clamped = layout.clamped_with_bottom_limit(720.0, 480.0, 376.0);
+
+        assert!(clamped.start.y + clamped.start.height <= 376.0);
+        assert!(clamped.start.y >= 0.0);
     }
 }

@@ -5,8 +5,9 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use common::{DenyWrite, FakeTime, RejectFonts, click_selector, open_view};
+use common::{DenyWrite, FakeTime, RejectFonts, click_selector, open_view, open_view_sized};
 use custom_stopwatch::assets::DataFolder;
+use custom_stopwatch::layout::Element;
 use custom_stopwatch::settings::Settings;
 use custom_stopwatch::timer::{Nanos, Phase};
 use custom_stopwatch::view::StopwatchView;
@@ -193,6 +194,225 @@ async fn text_input_suppresses_shortcuts_until_focus_leaves(cx: &mut TestAppCont
     visual.simulate_keystrokes("q");
 
     assert_eq!(phase(&view, &visual), Phase::Running);
+}
+
+#[gpui::test]
+async fn keycap_click_is_suppressed_while_a_text_input_is_focused(cx: &mut TestAppContext) {
+    let data = Rc::new(DataFolder::at(temp_root("keycap-suppression")).expect("data folder"));
+    let (view, mut visual) =
+        open_view(Rc::new(FakeTime::new(Nanos::ZERO)), Some(data), true, cx).await;
+
+    open_text_tab(&mut visual);
+    click_selector(&mut visual, "control-label-input");
+
+    click_selector(&mut visual, "control-keycap-q");
+    click_selector(&mut visual, "control-keycap-t");
+
+    assert_eq!(phase(&view, &visual), Phase::Idle);
+    assert!(!view.read_with(&visual, |view, _| view.hidden()));
+    assert_eq!(label(&view, &visual), "Stopwatch");
+
+    focus_root(&view, &mut visual);
+    click_selector(&mut visual, "control-keycap-q");
+
+    assert_eq!(phase(&view, &visual), Phase::Running);
+}
+
+#[gpui::test]
+async fn shortcut_panel_hides_with_hidden_mode(cx: &mut TestAppContext) {
+    let data = Rc::new(DataFolder::at(temp_root("shortcut-panel")).expect("data folder"));
+    let (view, mut visual) =
+        open_view(Rc::new(FakeTime::new(Nanos::ZERO)), Some(data), true, cx).await;
+
+    assert!(visual.debug_bounds("control-shortcut-panel").is_some());
+    assert!(visual.debug_bounds("control-shortcut-note").is_some());
+
+    visual.simulate_keystrokes("t");
+
+    assert!(view.read_with(&visual, |view, _| view.hidden()));
+    assert!(visual.debug_bounds("control-shortcut-panel").is_none());
+    assert!(visual.debug_bounds("control-shortcut-note").is_none());
+
+    visual.simulate_keystrokes("t");
+
+    assert!(!view.read_with(&visual, |view, _| view.hidden()));
+    assert!(visual.debug_bounds("control-shortcut-panel").is_some());
+    assert!(visual.debug_bounds("control-shortcut-note").is_some());
+}
+
+#[gpui::test]
+async fn color_panel_keeps_hex_only_and_rejects_invalid_input(cx: &mut TestAppContext) {
+    let root = temp_root("color-hex-only");
+    let data = Rc::new(DataFolder::at(root.clone()).expect("data folder"));
+    let (view, mut visual) = open_view(
+        Rc::new(FakeTime::new(Nanos::ZERO)),
+        Some(data.clone()),
+        true,
+        cx,
+    )
+    .await;
+
+    click_selector(&mut visual, "control-gear");
+    click_selector(&mut visual, "control-tab-warna");
+
+    for (input, preset) in [
+        ("control-color-label", "control-swatch-label-0"),
+        ("control-color-timer", "control-swatch-timer-0"),
+        ("control-color-start", "control-swatch-start-0"),
+        ("control-color-pause", "control-swatch-pause-0"),
+        ("control-color-reset", "control-swatch-reset-0"),
+        ("control-color-split", "control-swatch-split-0"),
+    ] {
+        assert!(
+            visual.debug_bounds(input).is_some(),
+            "input hex {input} tidak ditemukan"
+        );
+        assert!(
+            visual.debug_bounds(preset).is_none(),
+            "preset warna {preset} masih ada"
+        );
+    }
+
+    click_selector(&mut visual, "control-color-start");
+    for _ in 0.."#15803D".len() {
+        visual.simulate_keystrokes("backspace");
+    }
+    visual.simulate_input("#00FF00");
+
+    assert_eq!(
+        view.read_with(&visual, |view, _| view.color(Element::Start)),
+        0x00ff00
+    );
+    assert_eq!(
+        data.load_settings()
+            .expect("settings tersimpan")
+            .color(Element::Start),
+        0x00ff00
+    );
+
+    for _ in 0.."#00FF00".len() {
+        visual.simulate_keystrokes("backspace");
+    }
+    visual.simulate_input("bukan-hex");
+
+    assert_eq!(
+        view.read_with(&visual, |view, _| view.color(Element::Start)),
+        0x00ff00,
+        "nilai lama harus dipertahankan"
+    );
+    assert!(visual.debug_bounds("control-settings-error").is_some());
+}
+
+#[gpui::test]
+async fn shortcut_panel_moves_left_when_the_drawer_opens(cx: &mut TestAppContext) {
+    let data = Rc::new(DataFolder::at(temp_root("panel-drawer")).expect("data folder"));
+    let (_view, mut visual) =
+        open_view(Rc::new(FakeTime::new(Nanos::ZERO)), Some(data), true, cx).await;
+
+    let closed = visual
+        .debug_bounds("control-shortcut-panel")
+        .expect("panel shortcut");
+
+    click_selector(&mut visual, "control-gear");
+
+    let open = visual
+        .debug_bounds("control-shortcut-panel")
+        .expect("panel shortcut saat drawer terbuka");
+    let drawer = visual
+        .debug_bounds("control-drawer")
+        .expect("drawer selector");
+
+    assert!(open.origin.x < closed.origin.x, "panel harus bergeser kiri");
+    assert!(
+        open.origin.x + open.size.width <= drawer.origin.x,
+        "panel tidak boleh terpotong drawer"
+    );
+}
+
+#[gpui::test]
+async fn shortcut_panel_fits_beside_the_drawer_at_minimum_size(cx: &mut TestAppContext) {
+    let data = Rc::new(DataFolder::at(temp_root("panel-drawer-min")).expect("data folder"));
+    let (_view, mut visual) = open_view_sized(
+        Rc::new(FakeTime::new(Nanos::ZERO)),
+        Some(data),
+        true,
+        720.0,
+        480.0,
+        cx,
+    )
+    .await;
+
+    click_selector(&mut visual, "control-gear");
+
+    let panel = visual
+        .debug_bounds("control-shortcut-panel")
+        .expect("panel shortcut");
+    let note = visual
+        .debug_bounds("control-shortcut-note")
+        .expect("catatan shortcut");
+    let drawer = visual
+        .debug_bounds("control-drawer")
+        .expect("drawer selector");
+
+    assert!(
+        panel.origin.x + panel.size.width <= drawer.origin.x,
+        "panel terpotong drawer pada jendela minimum"
+    );
+    assert!(
+        note.origin.x + note.size.width <= drawer.origin.x,
+        "catatan shortcut terpotong drawer pada jendela minimum"
+    );
+}
+
+/// Tombol aksi tidak boleh menimpa panel shortcut pada ukuran window mana pun
+/// yang didukung, termasuk ukuran minimum `720x480`.
+async fn assert_buttons_clear_panel(visual: &mut VisualTestContext, width: f32, height: f32) {
+    let panel = visual
+        .debug_bounds("control-shortcut-panel")
+        .expect("panel shortcut");
+
+    for selector in [
+        "control-start",
+        "control-pause",
+        "control-reset",
+        "control-split",
+    ] {
+        let button = visual
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("selector {selector} tidak ditemukan"));
+        assert!(
+            button.origin.y + button.size.height <= panel.origin.y,
+            "{selector} menimpa panel shortcut pada {width}x{height}: tombol {}..{}, panel {}",
+            button.origin.y,
+            button.origin.y + button.size.height,
+            panel.origin.y
+        );
+    }
+}
+
+#[gpui::test]
+async fn action_buttons_stay_above_the_shortcut_panel(cx: &mut TestAppContext) {
+    let data = Rc::new(DataFolder::at(temp_root("button-clamp")).expect("data folder"));
+    let (_view, mut visual) =
+        open_view(Rc::new(FakeTime::new(Nanos::ZERO)), Some(data), true, cx).await;
+
+    assert_buttons_clear_panel(&mut visual, 1000.0, 640.0).await;
+}
+
+#[gpui::test]
+async fn action_buttons_stay_above_the_shortcut_panel_at_minimum_size(cx: &mut TestAppContext) {
+    let data = Rc::new(DataFolder::at(temp_root("button-clamp-min")).expect("data folder"));
+    let (_view, mut visual) = open_view_sized(
+        Rc::new(FakeTime::new(Nanos::ZERO)),
+        Some(data),
+        true,
+        720.0,
+        480.0,
+        cx,
+    )
+    .await;
+
+    assert_buttons_clear_panel(&mut visual, 720.0, 480.0).await;
 }
 
 #[gpui::test]

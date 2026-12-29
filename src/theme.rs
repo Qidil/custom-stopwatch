@@ -38,6 +38,8 @@ pub const KEYCAP_GAP: f32 = 8.0;
 pub const KEYCAP_BOTTOM_MARGIN: f32 = 16.0;
 pub const KEYCAP_CAPTION_HEIGHT: f32 = 16.0;
 pub const SHORTCUT_NOTE_HEIGHT: f32 = 16.0;
+/// Padding horizontal panel shortcut; vertikal nol agar tinggi area tetap.
+pub const SHORTCUT_PANEL_PADDING: f32 = 8.0;
 pub const RESIZE_HANDLE: f32 = 12.0;
 pub const MIN_CLICK_TARGET: f32 = 32.0;
 pub const DISABLED_OPACITY: f32 = 0.35;
@@ -147,14 +149,27 @@ pub fn text_on(background: Rgba) -> Rgba {
     }
 }
 
-/// Batas atas area Keycap pada client area setinggi `height`.
+/// Batas atas panel Shortcut Note + Keycap pada client area setinggi `height`.
+/// Susunannya dari bawah: margin, caption, gap dalam keycap, keycap, gap antar
+/// baris, note. Padding panel hanya horizontal sehingga tinggi tidak bertambah.
 pub fn keycap_area_top(height: f32) -> f32 {
-    height
-        - KEYCAP_BOTTOM_MARGIN
-        - KEYCAP_CAPTION_HEIGHT
-        - KEYCAP_SIZE
-        - KEYCAP_GAP
-        - SHORTCUT_NOTE_HEIGHT
+    height - KEYCAP_STACK_HEIGHT
+}
+
+/// Tinggi seluruh tumpukan Shortcut Note + Keycap dari tepi bawah client area.
+pub const KEYCAP_STACK_HEIGHT: f32 = KEYCAP_BOTTOM_MARGIN
+    + KEYCAP_CAPTION_HEIGHT
+    + KEYCAP_GAP
+    + KEYCAP_SIZE
+    + KEYCAP_GAP
+    + SHORTCUT_NOTE_HEIGHT;
+
+/// Surface panel shortcut ketika scrim digambar di atas `background` polos.
+/// Produksi memakai `titlebar_scrim()` langsung karena Background bisa berupa
+/// gambar; fungsi ini hanya dipakai untuk membuktikan kontras di atas warna.
+#[cfg(test)]
+pub fn shortcut_panel_surface(background: Rgba) -> Rgba {
+    background.blend(titlebar_scrim())
 }
 
 /// Tinggi maksimum **Split List**: enam baris, atau ruang sampai area Keycap.
@@ -174,6 +189,33 @@ mod tests {
     fn split_list_keeps_six_rows_at_both_window_sizes() {
         assert_eq!(split_list_max_height(WINDOW_HEIGHT, 226.0), 132.0);
         assert_eq!(split_list_max_height(WINDOW_MIN_HEIGHT, 226.0), 132.0);
+    }
+
+    #[test]
+    fn keycap_area_reserves_every_vertical_layer() {
+        assert_eq!(keycap_area_top(640.0), 640.0 - KEYCAP_STACK_HEIGHT);
+        assert_eq!(KEYCAP_STACK_HEIGHT, 104.0);
+        assert_eq!(keycap_area_top(WINDOW_MIN_HEIGHT), 376.0);
+    }
+
+    #[test]
+    fn split_list_never_overlaps_the_shortcut_panel() {
+        let top = 226.0;
+        let height = split_list_max_height(300.0, top);
+        assert_eq!(height, 0.0, "ruang negatif tidak boleh menghasilkan tinggi");
+        assert!(keycap_area_top(300.0) <= top);
+
+        let roomy = split_list_max_height(640.0, top);
+        assert!(top + roomy <= keycap_area_top(640.0));
+    }
+
+    #[test]
+    fn shortcut_panel_text_meets_aa_over_the_brightest_background() {
+        for background in [rgb(0xffffff), rgb(0xf2f4f8), rgb(0x38bdf8)] {
+            let surface = shortcut_panel_surface(background);
+            let ratio = contrast_ratio(primary(), surface);
+            assert!(ratio >= 4.5, "kontras caption hanya {ratio:.2}:1");
+        }
     }
 
     #[test]
